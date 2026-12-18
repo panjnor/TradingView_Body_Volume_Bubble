@@ -1,0 +1,202 @@
+
+ //@version=6
+indicator("Body Volume Bubble [Free]", overlay=true, max_labels_count=500)
+
+// ==========================================
+// 1. USER SETTINGS
+// ==========================================
+
+string lowerTf = input.timeframe("1", "Lower Timeframe")
+
+int rowCount = input.int(
+     10, "Price Rows per Candle",
+     minval=4, maxval=16)
+
+int barsToKeep = input.int(
+     24, "Number of Candles",
+     minval=5, maxval=30)
+
+float minRatio = input.float(
+     0.05, "Minimum Relative Volume",
+     minval=0.0, maxval=1.0, step=0.05)
+
+bool showPOC = input.bool(true, "Highlight POC")
+
+color bullColor = input.color(
+     color.rgb(0, 180, 130), "Bullish Bubble")
+
+color bearColor = input.color(
+     color.rgb(220, 75, 85), "Bearish Bubble")
+
+color pocColor = input.color(
+     color.orange, "POC Bubble")
+
+// ==========================================
+// 2. GET LOWER TIMEFRAME DATA
+// ==========================================
+
+// Use lower timeframe HLC3 and volume.
+// One lower-TF candle's volume is assigned
+// to its typical price (HLC3).
+
+[ltfPrices, ltfVolumes] = request.security_lower_tf(
+     syminfo.tickerid,
+     lowerTf,
+     [hlc3, volume],
+     ignore_invalid_timeframe=true)
+
+// Make sure requested timeframe is smaller
+// than current chart timeframe.
+
+int chartSec = timeframe.in_seconds()
+int lowerSec = timeframe.in_seconds(lowerTf)
+
+bool validTf = not na(chartSec) and
+     not na(lowerSec) and
+     lowerSec < chartSec
+
+// ==========================================
+// 3. LABEL STORAGE
+// ==========================================
+
+var array<label> bubbles = array.new<label>(0)
+
+// Draw only the latest N chart candles.
+bool inWindow = bar_index >= last_bar_index - barsToKeep + 1
+
+// ==========================================
+// 4. BUILD VOLUME PROFILE INSIDE BODY
+// ==========================================
+
+if validTf and inWindow and barstate.isconfirmed
+
+    float bodyHigh = math.max(open, close)
+    float bodyLow  = math.min(open, close)
+    float bodyRange = bodyHigh - bodyLow
+
+    // Only draw inside Open-Close range.
+    if bodyRange > 0
+
+        float rowStep = bodyRange / rowCount
+
+        // Initialize volume for every price row.
+        array<float> rowVolumes = array.new_float(
+             rowCount, 0.0)
+
+        int intrabarCount = math.min(
+             array.size(ltfPrices),
+             array.size(ltfVolumes))
+
+        // Aggregate lower timeframe volumes.
+        if intrabarCount > 0
+
+            for i = 0 to intrabarCount - 1
+
+                float price = array.get(ltfPrices, i)
+                float vol = array.get(ltfVolumes, i)
+
+                // Ignore prices outside candle body.
+                if not na(price) and
+                     not na(vol) and
+                     vol > 0 and
+                     price >= bodyLow and
+                     price <= bodyHigh
+
+                    int idx = int(math.floor(
+                         (price - bodyLow) / rowStep))
+
+                    idx := math.max(
+                         0, math.min(rowCount - 1, idx))
+
+                    float oldVol = array.get(
+                         rowVolumes, idx)
+
+                    array.set(
+                         rowVolumes,
+                         idx,
+                         oldVol + vol)
+
+        // ==================================
+        // 5. FIND POC
+        // ==================================
+
+        float maxVol = 0.0
+        int pocRow = -1
+
+        for r = 0 to rowCount - 1
+
+            float v = array.get(rowVolumes, r)
+
+            if v > maxVol
+                maxVol := v
+                pocRow := r
+
+        // ==================================
+        // 6. DRAW VOLUME BUBBLES
+        // ==================================
+
+        if maxVol > 0
+
+            for r = 0 to rowCount - 1
+
+                float rowVol = array.get(rowVolumes, r)
+
+                float relativeVol = rowVol / maxVol
+
+                // Hide insignificant volume.
+                if rowVol > 0 and relativeVol >= minRatio
+
+                    float priceLevel = bodyLow +
+                         (r + 0.5) * rowStep
+
+                    // Five bubble size levels.
+                    string bubbleSize =
+                         relativeVol >= 0.80 ? size.huge :
+                         relativeVol >= 0.60 ? size.large :
+                         relativeVol >= 0.35 ? size.normal :
+                         relativeVol >= 0.15 ? size.small :
+                         size.tiny
+
+                    // Candle direction determines color.
+                    color normalColor = close >= open ?
+                         bullColor : bearColor
+
+                    // POC gets special color.
+                    bool isPOC = r == pocRow
+
+                    color finalColor =
+                         showPOC and isPOC ?
+                         pocColor : normalColor
+
+                    string tip =
+                         "Price: " +
+                         str.tostring(priceLevel, format.mintick) +
+                         "\nEstimated Volume: " +
+                         str.tostring(rowVol, format.volume)
+
+                    // Draw circular bubble.
+                    label bubble = label.new(
+                         x=bar_index,
+                         y=priceLevel,
+                         text="",
+                         xloc=xloc.bar_index,
+                         yloc=yloc.price,
+                         color=finalColor,
+                         style=label.style_circle,
+                         textcolor=color.white,
+                         size=bubbleSize,
+                         tooltip=tip)
+
+                    array.push(bubbles, bubble)
+
+// ==========================================
+// 7. CLEAN UP OLD LABELS
+// ==========================================
+
+// Maximum possible labels: 30 * 16 = 480.
+
+while array.size(bubbles) > barsToKeep * rowCount
+
+    label oldBubble = array.shift(bubbles)
+
+    label.delete(oldBubble)
